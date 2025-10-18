@@ -1,0 +1,180 @@
+---
+title: "Assignment 3 Demonstration (ASX200, 5 Years)"
+author: "Xiaohaoyang Lei (35807571)"
+date: "`r format(Sys.Date(), '%Y-%m-%d')`"
+output:
+  pdf_document:
+    df_print: kable
+  html_document:
+    toc: true
+    toc_depth: 2
+    number_sections: false
+    self_contained: true
+    df_print: paged
+params:
+  csv_path: "asx200_axjo_5y.csv"
+---
+
+# Purpose
+
+This R Markdown document provides the **Demonstration** required by FIT5145 Assignment 3: it uses **one usable dataset** (ASX200 daily OHLCV over the past five years) to perform **basic exploratory analysis** and show feasibility of the proposed project.  
+It does **not** train complex models here; methods discussion appears in the report (separately from the demo), per the specification.
+
+> **Dataset**: S&P/ASX 200 (^AXJO) daily OHLCV, last 5 years, saved as CSV  
+> **Source**: Yahoo Finance historical page for \^AXJO (accessed programmatically and exported to CSV).  
+> **Columns**: `date, open, high, low, close, adj_close, volume`
+
+```{r setup, include=FALSE}
+library(readr); library(dplyr); library(tidyr)
+library(ggplot2); library(lubridate); library(scales)
+library(janitor); library(zoo)
+knitr::opts_chunk$set(
+  echo = FALSE, message = FALSE, warning = FALSE,
+  fig.width = 9, fig.height = 5, dpi = 150, dev = "png"
+)
+Sys.setlocale("LC_TIME", "C")
+```
+
+# Load data
+
+```{r load}
+csv_path <- params$csv_path
+stopifnot(file.exists(csv_path))
+df <- read_csv(csv_path, show_col_types = FALSE) %>%
+  janitor::clean_names() %>%
+  mutate(date = as_date(date)) %>%
+  arrange(date)
+
+# Basic summaries (table-form)
+library(knitr)
+knitr::kable(head(df, 10), caption = "Preview: first 10 rows")
+knitr::kable(summary(select(df, close, volume)), caption = "Summary stats: close & volume")
+```
+
+# Quality checks
+
+```{r qc}
+qc <- tibble::tibble(
+  n_rows            = nrow(df),
+  n_cols            = ncol(df),
+  date_min          = min(df$date, na.rm = TRUE),
+  date_max          = max(df$date, na.rm = TRUE),
+  missing_any       = any(is.na(df)),
+  n_missing_close   = sum(is.na(df$close)),
+  n_missing_volume  = sum(is.na(df$volume)),
+  dup_dates         = sum(duplicated(df$date)),
+  is_sorted         = is.unsorted(df$date, strictly = FALSE) == FALSE
+)
+knitr::kable(qc, caption = "QC overview")
+```
+
+> We expect roughly ~1,250 trading days (5 years × ~250 trading days/year), no duplicate dates, increasing dates, and complete `close`/`volume` columns.
+
+# Visualisations
+
+## Close price (5 years)
+
+```{r close_5y}
+p5 <- ggplot(df, aes(date, close)) +
+  geom_line() +
+  scale_x_date(date_labels = "%Y-%m") +
+  labs(title = "ASX200 Close — Last 5 Years", x = "Date", y = "Close") +
+  theme_minimal()
+p5
+ggsave("fig_close_5y.png", p5, width = 9, height = 5, dpi = 200)
+```
+
+## Recent year (subset of the same CSV)
+
+```{r close_1y}
+recent_cut <- max(df$date) - days(365)
+df_recent <- df %>% filter(date >= recent_cut)
+
+p1 <- ggplot(df_recent, aes(date, close)) +
+  geom_line() +
+  scale_x_date(date_labels = "%Y-%m") +
+  labs(title = "ASX200 Close — Last 1 Year", x = "Date", y = "Close") +
+  theme_minimal()
+p1
+ggsave("fig_close_1y.png", p1, width = 9, height = 5, dpi = 200)
+```
+
+# Derived features for communication
+
+We create daily return, Up/Down direction, moving averages, and a simple rolling volatility proxy.
+
+```{r features}
+library(ggplot2)
+ggplot(dir_dist, aes(dir, n)) +
+  geom_col() +
+  geom_text(aes(label = pct), vjust = -0.4) +
+  labs(title = "Up/Down Day Counts", x = "Direction", y = "Days") +
+  theme_minimal()
+```
+
+## Moving-average overlay
+
+```{r ma_overlay}
+df_ma <- df %>% filter(!is.na(ma_20) & !is.na(ma_60))
+
+pm <- ggplot(df_ma, aes(date, close)) +
+  geom_line(alpha = 0.7) +
+  geom_line(aes(y = ma_20), linewidth = 0.6) +
+  geom_line(aes(y = ma_60), linewidth = 0.6) +
+  scale_x_date(date_labels = "%Y-%m") +
+  labs(title = "ASX200 Close with 20/60-day Moving Averages", x = "Date", y = "Close") +
+  theme_minimal()
+pm
+ggsave("fig_ma_overlay.png", pm, width = 9, height = 5, dpi = 200)
+```
+
+## Daily return distribution
+
+```{r ret_hist}
+ph <- ggplot(filter(df, !is.na(ret)), aes(ret)) +
+  geom_histogram(bins = 60) +
+  scale_x_continuous(labels = percent) +
+  labs(title = "Distribution of Daily Returns", x = "Daily Return", y = "Count") +
+  theme_minimal()
+ph
+ggsave("fig_ret_hist.png", ph, width = 9, height = 5, dpi = 200)
+```
+
+## 20-day rolling volatility
+
+```{r vol20}
+pv <- ggplot(df, aes(date, vol_20)) +
+  geom_line() +
+  scale_x_date(date_labels = "%Y-%m") +
+  scale_y_continuous(labels = percent) +
+  labs(title = "20-day Rolling Volatility (Std of Daily Returns)", x = "Date", y = "Std (20d)") +
+  theme_minimal()
+pv
+ggsave("fig_vol20.png", pv, width = 9, height = 5, dpi = 200)
+```
+
+# Summary table
+
+```{r table}
+summ <- df %>%
+  summarise(
+    n_days        = n(),
+    start         = min(date, na.rm = TRUE),
+    end           = max(date, na.rm = TRUE),
+    pct_up_days   = mean(dir == "Up", na.rm = TRUE),
+    close_mean    = mean(close, na.rm = TRUE),
+    close_median  = median(close, na.rm = TRUE),
+    vol20_median  = median(vol_20, na.rm = TRUE)
+  ) %>%
+  mutate(
+    pct_up_days = scales::percent(pct_up_days),
+    vol20_median = scales::percent(vol20_median)
+  )
+knitr::kable(summ, caption = "Sample summary (5 years)")
+```
+
+# Notes for the Report
+
+- **Data source**: Yahoo Finance – S&P/ASX 200 (\^AXJO) historical data (accessed programmatically and exported to CSV for this demo).
+- **Ethics & disclaimer**: Educational communication only; **not** financial advice.
+- **Reproducibility**: The Rmd expects `asx200_axjo_5y.csv` in the working directory. Override via `params: { csv_path: "path/to/file.csv" }` if needed.
